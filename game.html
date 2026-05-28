@@ -1,0 +1,564 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Farm Puzzle Unlock</title>
+  <style>
+    :root {
+      --board-width: 600px;
+      --board-height: 500px;
+    }
+
+    body {
+      margin: 0;
+      min-height: 100vh;
+      display: grid;
+      place-items: center;
+      background: #ececec;
+      font-family: Arial, Helvetica, sans-serif;
+    }
+
+    .stage {
+      position: relative;
+      width: 640px;
+      height: 640px;
+      user-select: none;
+      touch-action: none;
+    }
+
+    #boardCanvas {
+      position: absolute;
+      left: 20px;
+      top: 110px;
+      width: var(--board-width);
+      height: var(--board-height);
+      border-radius: 8px;
+      box-shadow: 0 14px 26px rgba(0, 0, 0, 0.15);
+      background: #86c93a;
+    }
+
+    #pieceCanvas {
+      position: absolute;
+      left: 28px;
+      top: 18px;
+      width: 200px;
+      height: 250px;
+      border-radius: 6px;
+      box-shadow: 0 9px 18px rgba(0, 0, 0, 0.25);
+      cursor: grab;
+      touch-action: none;
+    }
+
+    #pieceCanvas.dragging {
+      cursor: grabbing;
+      box-shadow: 0 15px 28px rgba(0, 0, 0, 0.32);
+    }
+
+    #pieceCanvas.snapping {
+      transition: left 180ms ease-out, top 180ms ease-out;
+    }
+
+    .hint {
+      position: absolute;
+      left: 20px;
+      top: 72px;
+      color: #3f4a39;
+      font-size: 14px;
+      letter-spacing: 0.01em;
+    }
+  </style>
+</head>
+<body>
+  <div class="stage" id="stage">
+    <div class="hint">Drag the missing piece into the highlighted gap.</div>
+    <canvas id="boardCanvas" width="600" height="500" aria-label="Puzzle board"></canvas>
+    <canvas id="pieceCanvas" width="200" height="250" aria-label="Draggable puzzle piece"></canvas>
+  </div>
+
+  <script>
+    const BOARD_WIDTH = 600;
+    const BOARD_HEIGHT = 500;
+    const COLS = 3;
+    const ROWS = 2;
+    const PIECE_WIDTH = BOARD_WIDTH / COLS;
+    const PIECE_HEIGHT = BOARD_HEIGHT / ROWS;
+    const SNAP_DISTANCE = 25;
+
+    const MISSING_COL = 0;
+    const MISSING_ROW = 1;
+    const MISSING_X = MISSING_COL * PIECE_WIDTH;
+    const MISSING_Y = MISSING_ROW * PIECE_HEIGHT;
+
+    const boardCanvas = document.getElementById("boardCanvas");
+    const boardCtx = boardCanvas.getContext("2d");
+    const pieceCanvas = document.getElementById("pieceCanvas");
+    const pieceCtx = pieceCanvas.getContext("2d");
+    const stage = document.getElementById("stage");
+
+    const boardOffset = { x: 20, y: 110 };
+    const solvedTarget = {
+      left: boardOffset.x + MISSING_X,
+      top: boardOffset.y + MISSING_Y
+    };
+
+    const sceneCanvas = document.createElement("canvas");
+    sceneCanvas.width = BOARD_WIDTH;
+    sceneCanvas.height = BOARD_HEIGHT;
+    const sceneCtx = sceneCanvas.getContext("2d");
+
+    const dragState = {
+      dragging: false,
+      solved: false,
+      pointerOffsetX: 0,
+      pointerOffsetY: 0
+    };
+
+    let audioContext = null;
+
+    function drawFarmScene(ctx) {
+      const fieldGradient = ctx.createLinearGradient(0, 0, BOARD_WIDTH, BOARD_HEIGHT);
+      fieldGradient.addColorStop(0, "#9adf38");
+      fieldGradient.addColorStop(0.55, "#7ec437");
+      fieldGradient.addColorStop(1, "#74ba31");
+      ctx.fillStyle = fieldGradient;
+      ctx.fillRect(0, 0, BOARD_WIDTH, BOARD_HEIGHT);
+
+      // Painted texture: broad semi-transparent strokes.
+      for (let i = 0; i < 220; i += 1) {
+        const r = 20 + Math.random() * 80;
+        const x = Math.random() * BOARD_WIDTH;
+        const y = Math.random() * BOARD_HEIGHT;
+        const alpha = 0.02 + Math.random() * 0.04;
+        ctx.fillStyle = `rgba(255, 255, 255, ${alpha})`;
+        ctx.beginPath();
+        ctx.ellipse(x, y, r, r * (0.5 + Math.random()), Math.random() * Math.PI, 0, Math.PI * 2);
+        ctx.fill();
+      }
+
+      for (let i = 0; i < 160; i += 1) {
+        const w = 18 + Math.random() * 56;
+        const h = 10 + Math.random() * 34;
+        ctx.fillStyle = `rgba(42, 97, 35, ${0.02 + Math.random() * 0.06})`;
+        ctx.fillRect(Math.random() * BOARD_WIDTH, Math.random() * BOARD_HEIGHT, w, h);
+      }
+
+      // Diagonal wooden fence.
+      const fenceStart = { x: 20, y: 320 };
+      const fenceEnd = { x: 530, y: 395 };
+      drawFenceRail(ctx, fenceStart, fenceEnd, -6);
+      drawFenceRail(ctx, fenceStart, fenceEnd, 6);
+
+      for (let i = 0; i <= 8; i += 1) {
+        const t = i / 8;
+        const px = lerp(fenceStart.x, fenceEnd.x, t);
+        const py = lerp(fenceStart.y, fenceEnd.y, t);
+        drawFencePost(ctx, px, py, 18);
+      }
+
+      // Pen and gate area in the bottom-right.
+      const penX = 432;
+      const penY = 338;
+      const penW = 150;
+      const penH = 126;
+      ctx.fillStyle = "rgba(24, 66, 22, 0.16)";
+      ctx.fillRect(penX + 4, penY + 6, penW, penH);
+
+      drawWoodRect(ctx, penX, penY, penW, penH);
+      drawGate(ctx, penX + 56, penY + penH - 8, 44);
+
+      // Picnic blanket for visual interest.
+      ctx.save();
+      ctx.translate(470, 392);
+      ctx.rotate(-0.35);
+      ctx.fillStyle = "rgba(67, 130, 210, 0.65)";
+      ctx.fillRect(0, 0, 95, 65);
+      ctx.strokeStyle = "rgba(255,255,255,0.35)";
+      ctx.lineWidth = 1;
+      for (let x = 10; x < 95; x += 12) {
+        ctx.beginPath();
+        ctx.moveTo(x, 0);
+        ctx.lineTo(x, 65);
+        ctx.stroke();
+      }
+      for (let y = 10; y < 65; y += 12) {
+        ctx.beginPath();
+        ctx.moveTo(0, y);
+        ctx.lineTo(95, y);
+        ctx.stroke();
+      }
+      ctx.restore();
+
+      drawSheep(ctx);
+    }
+
+    function drawSheep(ctx) {
+      const flock = [
+        { x: 55, y: 205, s: 0.66 },
+        { x: 132, y: 156, s: 0.58 },
+        { x: 205, y: 200, s: 0.61 },
+        { x: 295, y: 145, s: 0.72 },
+        { x: 382, y: 192, s: 0.68 },
+        { x: 502, y: 126, s: 0.56 },
+        { x: 548, y: 248, s: 0.63 },
+        { x: 96, y: 274, s: 0.52 },
+        { x: 246, y: 304, s: 0.46 }
+      ];
+
+      flock.forEach((sheep) => {
+        const bodyW = 26 * sheep.s;
+        const bodyH = 19 * sheep.s;
+        ctx.fillStyle = "#f8f8f8";
+        ctx.beginPath();
+        ctx.ellipse(sheep.x, sheep.y, bodyW, bodyH, 0, 0, Math.PI * 2);
+        ctx.fill();
+
+        ctx.fillStyle = "#4b2b22";
+        ctx.beginPath();
+        ctx.ellipse(sheep.x + bodyW * 0.68, sheep.y + bodyH * 0.1, bodyW * 0.36, bodyH * 0.52, 0, 0, Math.PI * 2);
+        ctx.fill();
+
+        ctx.strokeStyle = "#2d231f";
+        ctx.lineWidth = 1.4;
+        ctx.beginPath();
+        ctx.moveTo(sheep.x - bodyW * 0.35, sheep.y + bodyH * 0.65);
+        ctx.lineTo(sheep.x - bodyW * 0.35, sheep.y + bodyH * 1.3);
+        ctx.moveTo(sheep.x + bodyW * 0.16, sheep.y + bodyH * 0.65);
+        ctx.lineTo(sheep.x + bodyW * 0.16, sheep.y + bodyH * 1.3);
+        ctx.stroke();
+      });
+
+      ctx.fillStyle = "rgba(34, 71, 30, 0.33)";
+      ctx.beginPath();
+      ctx.ellipse(250, 266, 58, 22, 0, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    function drawFenceRail(ctx, start, end, offsetY) {
+      ctx.strokeStyle = "#9d6a2f";
+      ctx.lineCap = "round";
+      ctx.lineWidth = 4;
+      ctx.beginPath();
+      ctx.moveTo(start.x, start.y + offsetY);
+      ctx.lineTo(end.x, end.y + offsetY);
+      ctx.stroke();
+      ctx.strokeStyle = "rgba(255, 210, 146, 0.35)";
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.moveTo(start.x, start.y + offsetY - 1.5);
+      ctx.lineTo(end.x, end.y + offsetY - 1.5);
+      ctx.stroke();
+    }
+
+    function drawFencePost(ctx, x, y, height) {
+      ctx.save();
+      ctx.translate(x, y);
+      ctx.rotate(0.15);
+      ctx.fillStyle = "#8b5527";
+      ctx.fillRect(-2.8, -height / 2, 5.6, height);
+      ctx.fillStyle = "rgba(255, 210, 150, 0.35)";
+      ctx.fillRect(-2.1, -height / 2, 1.4, height);
+      ctx.restore();
+    }
+
+    function drawWoodRect(ctx, x, y, w, h) {
+      ctx.strokeStyle = "#8d5a2d";
+      ctx.lineWidth = 6;
+      ctx.strokeRect(x, y, w, h);
+      ctx.strokeStyle = "rgba(255, 215, 153, 0.35)";
+      ctx.lineWidth = 2;
+      ctx.strokeRect(x + 1, y + 1, w - 2, h - 2);
+      for (let i = x + 18; i < x + w; i += 24) {
+        ctx.strokeStyle = "rgba(75, 42, 20, 0.32)";
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.moveTo(i, y + 4);
+        ctx.lineTo(i, y + h - 4);
+        ctx.stroke();
+      }
+    }
+
+    function drawGate(ctx, x, y, width) {
+      ctx.strokeStyle = "#7a4b24";
+      ctx.lineWidth = 5;
+      ctx.beginPath();
+      ctx.moveTo(x, y);
+      ctx.lineTo(x + width, y);
+      ctx.stroke();
+      ctx.strokeStyle = "rgba(255, 220, 165, 0.4)";
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.moveTo(x, y - 1.5);
+      ctx.lineTo(x + width, y - 1.5);
+      ctx.stroke();
+    }
+
+    function drawPuzzleBoard(showGap = true) {
+      boardCtx.clearRect(0, 0, BOARD_WIDTH, BOARD_HEIGHT);
+
+      for (let row = 0; row < ROWS; row += 1) {
+        for (let col = 0; col < COLS; col += 1) {
+          if (showGap && row === MISSING_ROW && col === MISSING_COL) {
+            continue;
+          }
+          const x = col * PIECE_WIDTH;
+          const y = row * PIECE_HEIGHT;
+          boardCtx.drawImage(sceneCanvas, x, y, PIECE_WIDTH, PIECE_HEIGHT, x, y, PIECE_WIDTH, PIECE_HEIGHT);
+        }
+      }
+
+      if (showGap) {
+        boardCtx.save();
+        boardCtx.fillStyle = "rgba(255, 255, 255, 0.08)";
+        boardCtx.fillRect(MISSING_X, MISSING_Y, PIECE_WIDTH, PIECE_HEIGHT);
+        boardCtx.strokeStyle = "rgba(255, 255, 255, 0.55)";
+        boardCtx.setLineDash([8, 7]);
+        boardCtx.lineWidth = 2;
+        boardCtx.strokeRect(MISSING_X + 4, MISSING_Y + 4, PIECE_WIDTH - 8, PIECE_HEIGHT - 8);
+        boardCtx.restore();
+      }
+
+      drawGridSeams();
+    }
+
+    function drawGridSeams() {
+      boardCtx.save();
+      boardCtx.strokeStyle = "rgba(255, 255, 255, 0.38)";
+      boardCtx.lineWidth = 1.6;
+      for (let c = 1; c < COLS; c += 1) {
+        const x = c * PIECE_WIDTH;
+        boardCtx.beginPath();
+        boardCtx.moveTo(x, 0);
+        boardCtx.lineTo(x, BOARD_HEIGHT);
+        boardCtx.stroke();
+      }
+      for (let r = 1; r < ROWS; r += 1) {
+        const y = r * PIECE_HEIGHT;
+        boardCtx.beginPath();
+        boardCtx.moveTo(0, y);
+        boardCtx.lineTo(BOARD_WIDTH, y);
+        boardCtx.stroke();
+      }
+      boardCtx.strokeStyle = "rgba(48, 66, 36, 0.28)";
+      boardCtx.lineWidth = 1;
+      for (let c = 1; c < COLS; c += 1) {
+        const x = c * PIECE_WIDTH + 1;
+        boardCtx.beginPath();
+        boardCtx.moveTo(x, 0);
+        boardCtx.lineTo(x, BOARD_HEIGHT);
+        boardCtx.stroke();
+      }
+      for (let r = 1; r < ROWS; r += 1) {
+        const y = r * PIECE_HEIGHT + 1;
+        boardCtx.beginPath();
+        boardCtx.moveTo(0, y);
+        boardCtx.lineTo(BOARD_WIDTH, y);
+        boardCtx.stroke();
+      }
+      boardCtx.restore();
+    }
+
+    function drawMissingPiece() {
+      pieceCtx.clearRect(0, 0, PIECE_WIDTH, PIECE_HEIGHT);
+      pieceCtx.drawImage(
+        sceneCanvas,
+        MISSING_X,
+        MISSING_Y,
+        PIECE_WIDTH,
+        PIECE_HEIGHT,
+        0,
+        0,
+        PIECE_WIDTH,
+        PIECE_HEIGHT
+      );
+      pieceCtx.strokeStyle = "rgba(255,255,255,0.42)";
+      pieceCtx.lineWidth = 2;
+      pieceCtx.strokeRect(1, 1, PIECE_WIDTH - 2, PIECE_HEIGHT - 2);
+    }
+
+    function initialize() {
+      drawFarmScene(sceneCtx);
+      drawPuzzleBoard(true);
+      drawMissingPiece();
+      bindDragEvents();
+    }
+
+    function bindDragEvents() {
+      pieceCanvas.addEventListener("mousedown", onMouseDown);
+      window.addEventListener("mousemove", onMouseMove);
+      window.addEventListener("mouseup", onMouseUp);
+
+      pieceCanvas.addEventListener("touchstart", onTouchStart, { passive: false });
+      window.addEventListener("touchmove", onTouchMove, { passive: false });
+      window.addEventListener("touchend", onTouchEnd, { passive: false });
+      window.addEventListener("touchcancel", onTouchEnd, { passive: false });
+    }
+
+    function getPiecePosition() {
+      return {
+        left: parseFloat(pieceCanvas.style.left) || 0,
+        top: parseFloat(pieceCanvas.style.top) || 0
+      };
+    }
+
+    function beginDrag(clientX, clientY) {
+      if (dragState.solved) {
+        return;
+      }
+
+      const stageRect = stage.getBoundingClientRect();
+      const piecePos = getPiecePosition();
+
+      dragState.dragging = true;
+      dragState.pointerOffsetX = clientX - (stageRect.left + piecePos.left);
+      dragState.pointerOffsetY = clientY - (stageRect.top + piecePos.top);
+
+      pieceCanvas.classList.remove("snapping");
+      pieceCanvas.classList.add("dragging");
+    }
+
+    function updateDrag(clientX, clientY) {
+      if (!dragState.dragging || dragState.solved) {
+        return;
+      }
+
+      const stageRect = stage.getBoundingClientRect();
+      const nextLeft = clientX - stageRect.left - dragState.pointerOffsetX;
+      const nextTop = clientY - stageRect.top - dragState.pointerOffsetY;
+
+      pieceCanvas.style.left = `${nextLeft}px`;
+      pieceCanvas.style.top = `${nextTop}px`;
+
+      const distance = Math.hypot(nextLeft - solvedTarget.left, nextTop - solvedTarget.top);
+      if (distance <= SNAP_DISTANCE) {
+        snapPieceIntoPlace();
+      }
+    }
+
+    function endDrag() {
+      if (!dragState.dragging || dragState.solved) {
+        return;
+      }
+
+      dragState.dragging = false;
+      pieceCanvas.classList.remove("dragging");
+
+      const { left, top } = getPiecePosition();
+      const distance = Math.hypot(left - solvedTarget.left, top - solvedTarget.top);
+      if (distance <= SNAP_DISTANCE) {
+        snapPieceIntoPlace();
+      }
+    }
+
+    function onMouseDown(event) {
+      event.preventDefault();
+      beginDrag(event.clientX, event.clientY);
+    }
+
+    function onMouseMove(event) {
+      if (!dragState.dragging) {
+        return;
+      }
+      event.preventDefault();
+      updateDrag(event.clientX, event.clientY);
+    }
+
+    function onMouseUp(event) {
+      if (!dragState.dragging) {
+        return;
+      }
+      event.preventDefault();
+      endDrag();
+    }
+
+    function onTouchStart(event) {
+      if (!event.touches.length) {
+        return;
+      }
+      event.preventDefault();
+      const touch = event.touches[0];
+      beginDrag(touch.clientX, touch.clientY);
+    }
+
+    function onTouchMove(event) {
+      if (!dragState.dragging || !event.touches.length) {
+        return;
+      }
+      event.preventDefault();
+      const touch = event.touches[0];
+      updateDrag(touch.clientX, touch.clientY);
+    }
+
+    function onTouchEnd(event) {
+      if (!dragState.dragging) {
+        return;
+      }
+      event.preventDefault();
+      endDrag();
+    }
+
+    function playClickSound() {
+      if (!audioContext) {
+        audioContext = new (window.AudioContext || window.webkitAudioContext)();
+      }
+      if (audioContext.state === "suspended") {
+        audioContext.resume();
+      }
+
+      const now = audioContext.currentTime;
+      const osc = audioContext.createOscillator();
+      const gain = audioContext.createGain();
+
+      osc.type = "triangle";
+      osc.frequency.setValueAtTime(930, now);
+      osc.frequency.exponentialRampToValueAtTime(610, now + 0.07);
+
+      gain.gain.setValueAtTime(0.0001, now);
+      gain.gain.exponentialRampToValueAtTime(0.12, now + 0.008);
+      gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.1);
+
+      osc.connect(gain);
+      gain.connect(audioContext.destination);
+      osc.start(now);
+      osc.stop(now + 0.11);
+    }
+
+    function snapPieceIntoPlace() {
+      if (dragState.solved) {
+        return;
+      }
+
+      dragState.solved = true;
+      dragState.dragging = false;
+
+      pieceCanvas.classList.remove("dragging");
+      pieceCanvas.classList.add("snapping");
+      pieceCanvas.style.left = `${solvedTarget.left}px`;
+      pieceCanvas.style.top = `${solvedTarget.top}px`;
+      pieceCanvas.style.cursor = "default";
+      pieceCanvas.style.pointerEvents = "none";
+
+      playClickSound();
+
+      setTimeout(() => {
+        drawPuzzleBoard(false);
+        pieceCanvas.style.opacity = "0";
+      }, 190);
+
+      setTimeout(() => {
+        startGame();
+      }, 600);
+    }
+
+    function startGame() {
+      console.log("game start");
+    }
+
+    function lerp(a, b, t) {
+      return a + (b - a) * t;
+    }
+
+    initialize();
+  </script>
+</body>
+</html>
